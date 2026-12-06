@@ -189,6 +189,10 @@ jobs:
           };
           EOF
 
+      # the action prepends to input-file and fails with ENOENT if it does not exist (first release)
+      - name: Ensure CHANGELOG.md exists
+        run: test -f CHANGELOG.md || touch CHANGELOG.md
+
       - name: Conventional Changelog
         id: changelog
         uses: TriPSs/conventional-changelog-action@469f0e5e35831fbd1962706f29f65daf0a5723f2 # v6.5.0
