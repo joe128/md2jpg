@@ -1,0 +1,324 @@
+# Tests, release (Conventional Commits -> CHANGELOG, tag, GitHub release) and Docker Hub image.
+#
+#   pull_request   -> tests + Docker build with smoke test (nothing is published)
+#   push to main   -> tests; with feat/fix commits a release + image (latest, x.y.z, x.y, x)
+#   manual run     -> release with the chosen bump (patch/minor/major), also without new commits
+#   nightly / manual with security_scan -> scan the published image; only if there are fixable
+#                     HIGH/CRITICAL vulnerabilities: patch release + rebuild without cache
+#
+# Secrets: PAT (push to main + tags), DOCKER_USERNAME, DOCKER_SECRET (Docker Hub access token)
+
+name: Test, Release and Deploy
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'README.md'
+  pull_request:
+    branches:
+      - main
+    paths-ignore:
+      - 'README.md'
+  workflow_dispatch:
+    inputs:
+      release_type:
+        description: 'Which release bump should be made?'
+        required: true
+        default: 'patch'
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+      security_scan:
+        description: 'Like the cron job: scan the image and only rebuild if vulnerabilities are found'
+        required: false
+        default: false
+        type: boolean
+  schedule:
+    - cron: '0 3 * * *'
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ${{ secrets.DOCKER_USERNAME }}/${{ github.event.repository.name }}
+
+jobs:
+  run-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      - run: npm ci --no-audit --no-fund
+
+      # Renovate updates both together; fails if they drift apart
+      - name: Check Playwright version in Dockerfile
+        run: |
+          want=$(node -p "require('playwright/package.json').version")
+          if ! grep -q "^FROM mcr.microsoft.com/playwright:v${want}-" docker/Dockerfile; then
+            echo "::error file=docker/Dockerfile::base image does not match playwright ${want} from package-lock.json"
+            exit 1
+          fi
+
+      - run: node --check md2jpg.mjs
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - run: npm test
+
+  # catches broken base images or dependencies before an update is merged
+  docker-build-test:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        id: buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build image (no push)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          builder: ${{ steps.buildx.outputs.name }}
+          context: .
+          file: ./docker/Dockerfile
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: md2jpg:test
+
+      # as on the NAS: own user, time zone set, folder mounted
+      - name: Smoke test
+        run: |
+          mkdir -p smoke/sub
+          # the backticks are a literal Markdown code fence, not command substitution
+          # shellcheck disable=SC2016
+          printf -- '---\ndate: 2024-05-01 12:34:56\n---\n# Test\n\n```mermaid\nflowchart LR\n  A --> B\n```\n' > smoke/a.md
+          printf '# Sub\n' > smoke/sub/b.md
+          docker run --rm --user "$(id -u):$(id -g)" -e TZ=Europe/Vienna -v "$PWD/smoke:/data" md2jpg:test . -o out
+          test -s smoke/out/a.jpg
+          test -s smoke/out/sub/b.jpg
+          grep -aq '2024:05:01 12:34:56' smoke/out/a.jpg
+          grep -aq '+02:00' smoke/out/a.jpg
+
+  # nightly or manual: check the published image for fixable vulnerabilities
+  security-scan:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'schedule' || inputs.security_scan == true
+    outputs:
+      vulnerable: ${{ steps.result.outputs.vulnerable }}
+    steps:
+      - name: Scan published image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: docker.io/${{ env.IMAGE }}:latest
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          format: json
+          output: trivy.json
+          exit-code: '0'
+
+      - name: Evaluate
+        id: result
+        run: |
+          count=$(jq '[.Results[]?.Vulnerabilities[]?] | length' trivy.json)
+          echo "Fixable HIGH/CRITICAL vulnerabilities: $count"
+          jq -r '.Results[]? | .Target as $t | .Vulnerabilities[]? | "- \($t): \(.PkgName) \(.InstalledVersion) -> \(.FixedVersion) (\(.VulnerabilityID), \(.Severity))"' trivy.json \
+            | sort -u | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "vulnerable=$([ "$count" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+  release-and-changelog:
+    runs-on: ubuntu-latest
+    needs: [run-tests, security-scan]
+    # scan runs only with vulnerabilities; otherwise push to main or a manual release
+    if: |
+      always() &&
+      github.event_name != 'pull_request' &&
+      needs.run-tests.result == 'success' &&
+      ((github.event_name != 'schedule' && inputs.security_scan != true) ||
+       needs.security-scan.outputs.vulnerable == 'true')
+    permissions:
+      contents: write
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    outputs:
+      skipped: ${{ steps.changelog.outputs.skipped }}
+      tag: ${{ steps.changelog.outputs.tag }}
+      version: ${{ steps.changelog.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.PAT }}
+
+      - name: Create Custom Conventional Changelog Config
+        if: ${{ inputs.release_type != '' || github.event_name == 'schedule' }}
+        env:
+          RELEASE_TYPE: ${{ inputs.release_type || 'patch' }}
+        run: |
+          echo "Writing release override for: $RELEASE_TYPE"
+          cat << EOF > .github/changelog-config.js
+          module.exports = {
+            preset: {
+              name: 'conventionalcommits'
+            },
+            recommendedBumpOpts: {
+              whatBump: (commits) => {
+                return {
+                  level: '$RELEASE_TYPE' === 'major' ? 0 : '$RELEASE_TYPE' === 'minor' ? 1 : 2,
+                  reason: 'Manually chosen release type (or security patch): $RELEASE_TYPE'
+                };
+              }
+            }
+          };
+          EOF
+
+      - name: Conventional Changelog
+        id: changelog
+        uses: TriPSs/conventional-changelog-action@469f0e5e35831fbd1962706f29f65daf0a5723f2 # v6.5.0
+        with:
+          github-token: ${{ secrets.PAT }}
+          skip-version-file: "true"
+          git-message: "chore(release): {version} [skip ci]"
+          tag-prefix: ""
+          input-file: CHANGELOG.md
+          # manual run or security patch: force the bump, also without new commits
+          preset: ${{ (inputs.release_type != '' || github.event_name == 'schedule') && '' || 'conventionalcommits' }}
+          # first release (no tag yet): this version is used as is, whatever the commits say
+          fallback-version: "1.0.0"
+          skip-on-empty: ${{ github.event_name == 'push' }}
+          config-file-path: ${{ (inputs.release_type != '' || github.event_name == 'schedule') && '.github/changelog-config.js' || '' }}
+          git-user-name: "github-actions[bot]"
+          git-user-email: "41898282+github-actions[bot]@users.noreply.github.com"
+
+      # counterpart of version.py: version in package.json/package-lock.json (md2jpg --version)
+      - name: Bump version in package.json
+        if: steps.changelog.outputs.skipped == 'false'
+        env:
+          VERSION: ${{ steps.changelog.outputs.version }}
+        run: npm version "$VERSION" --no-git-tag-version --allow-same-version
+
+      - name: Commit and Push Release updates
+        if: steps.changelog.outputs.skipped == 'false'
+        env:
+          VERSION: ${{ steps.changelog.outputs.version }}
+          TAG: ${{ steps.changelog.outputs.tag }}
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add package.json package-lock.json
+          git commit -m "chore(version): bump version to $VERSION [skip ci]" --allow-empty
+          git push origin HEAD:main
+
+          # the changelog action tagged the commit before the version bump -> move the tag to this commit,
+          # so build-and-push (which checks out the tag) builds the image with the new version
+          git tag -f -a "$TAG" -m "$TAG"
+          git push -f origin "refs/tags/$TAG"
+
+      - name: Create Release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        if: steps.changelog.outputs.skipped == 'false'
+        with:
+          name: ${{ steps.changelog.outputs.tag }}
+          tag_name: ${{ steps.changelog.outputs.tag }}
+          body: ${{ steps.changelog.outputs.clean_changelog }}
+          draft: false
+          prerelease: false
+          token: ${{ secrets.PAT }}
+
+  build-and-push:
+    runs-on: ubuntu-latest
+    needs: [security-scan, release-and-changelog]
+    if: |
+      always() &&
+      needs.release-and-changelog.result == 'success' &&
+      needs.release-and-changelog.outputs.skipped == 'false'
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release-and-changelog.outputs.tag }}
+          persist-credentials: false
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_SECRET }}
+
+      - name: Generate docker Meta-Data
+        id: metadata
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: |
+            ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}},value=${{ needs.release-and-changelog.outputs.tag }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.release-and-changelog.outputs.tag }}
+            type=semver,pattern={{major}},value=${{ needs.release-and-changelog.outputs.tag }}
+            type=raw,value=latest
+
+      - name: Set up Docker Buildx
+        id: buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build and push image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          builder: ${{ steps.buildx.outputs.name }}
+          context: .
+          file: ./docker/Dockerfile
+          platforms: linux/amd64
+          push: true
+          # security rebuild: pull the base image again, apt-get upgrade not from the cache
+          pull: true
+          no-cache: ${{ github.event_name == 'schedule' || inputs.security_scan == true }}
+          tags: ${{ steps.metadata.outputs.tags }}
+          labels: ${{ steps.metadata.outputs.labels }}
+
+  update-docker-hub-readme:
+    runs-on: ubuntu-latest
+    needs: [release-and-changelog, build-and-push]
+    if: |
+      always() &&
+      github.event_name != 'pull_request' &&
+      (needs.build-and-push.result == 'success' ||
+       contains(toJSON(github.event.commits.*.modified), 'docker/README.md'))
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # replace the placeholder <user>/md2jpg in the examples with the real image name
+      - name: Prepare README
+        run: sed "s#<user>/md2jpg#${IMAGE}#g" docker/README.md > dockerhub-readme.md
+
+      - name: Docker Hub Description
+        uses: peter-evans/dockerhub-description@1b9a80c056b620d92cedb9d9b5a223409c68ddfa # v5.0.0
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_SECRET }}
+          repository: ${{ env.IMAGE }}
+          short-description: ${{ github.event.repository.description }}
+          readme-filepath: ./dockerhub-readme.md
+          enable-url-completion: true

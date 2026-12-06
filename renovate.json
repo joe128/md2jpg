@@ -1,0 +1,51 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "rangeStrategy": "pin",
+  "semanticCommits": "enabled",
+  "constraints": { "npm": "^11" },
+  "lockFileMaintenance": { "enabled": true, "schedule": ["before 6am on monday"] },
+  "packageRules": [
+    {
+      "description": "Playwright (npm) and the Docker base image must have the same version – always update them together; CI checks this",
+      "matchPackageNames": ["playwright", "mcr.microsoft.com/playwright"],
+      "groupName": "playwright"
+    },
+    {
+      "description": "The base image and runtime dependencies end up in the image -> fix(deps): ..., so the release pipeline builds a patch release with a new image",
+      "matchManagers": ["dockerfile", "npm"],
+      "matchDepTypes": ["final", "stage", "dependencies"],
+      "semanticCommitType": "fix"
+    },
+    {
+      "description": "Update Markdown rendering (marked + highlighting) together",
+      "matchPackageNames": ["marked", "marked-highlight", "highlight.js", "github-markdown-css"],
+      "groupName": "markdown rendering"
+    },
+    {
+      "description": "engines.node is a minimum version – do not pin it; the Node version for CI is in .node-version",
+      "matchDepTypes": ["engines"],
+      "enabled": false
+    },
+    {
+      "description": "Node in .node-version: even majors only (LTS lines); a major as its own PR, not automerged",
+      "matchDatasources": ["node-version"],
+      "allowedVersions": "/^v?\\d*[02468]\\./"
+    },
+    {
+      "description": "Update GitHub Actions together",
+      "matchManagers": ["github-actions"],
+      "groupName": "github actions"
+    },
+    {
+      "description": "Automerge minor/patch after a green build",
+      "matchUpdateTypes": ["minor", "patch", "pin", "digest", "pinDigest", "lockFileMaintenance"],
+      "automerge": true
+    },
+    {
+      "description": "Always merge major updates (also Node, Mermaid, marked) manually – check the rendering",
+      "matchUpdateTypes": ["major"],
+      "automerge": false
+    }
+  ]
+}
