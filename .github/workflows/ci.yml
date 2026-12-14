@@ -173,7 +173,7 @@ jobs:
           RELEASE_TYPE: ${{ inputs.release_type || 'patch' }}
         run: |
           echo "Writing release override for: $RELEASE_TYPE"
-          cat << EOF > .github/changelog-config.js
+          cat << EOF > .github/changelog-config.cjs
           module.exports = {
             preset: {
               name: 'conventionalcommits'
@@ -207,7 +207,7 @@ jobs:
           # first release (no tag yet): this version is used as is, whatever the commits say
           fallback-version: "1.0.0"
           skip-on-empty: ${{ github.event_name == 'push' }}
-          config-file-path: ${{ (inputs.release_type != '' || github.event_name == 'schedule') && '.github/changelog-config.js' || '' }}
+          config-file-path: ${{ (inputs.release_type != '' || github.event_name == 'schedule') && '.github/changelog-config.cjs' || '' }}
           git-user-name: "github-actions[bot]"
           git-user-email: "41898282+github-actions[bot]@users.noreply.github.com"
 

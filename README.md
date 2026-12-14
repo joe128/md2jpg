@@ -3,15 +3,6 @@
 Renders Markdown files as images in GitHub style: dark or light theme, syntax highlighting,
 tables, task lists, local images and **Mermaid** diagrams.
 
-## Status
-### Latest Build
-[![Pipeline](https://github.com/joe128/md2jpg/actions/workflows/pipeline.yml/badge.svg?branch=main)](https://github.com/joe128/md2jpg/actions/workflows/pipeline.yml)
-
-### Latest Docker-Image
-[![Docker Image Version (tag)](https://img.shields.io/docker/v/joeu128/md2jpg/latest)](https://hub.docker.com/r/joeu128/md2jpg)
-
-## How it works
-
 ```mermaid
 flowchart LR
     MD["file.md"] --> M["marked<br/>+ highlight.js"] --> H["HTML<br/>github-markdown-css"]
