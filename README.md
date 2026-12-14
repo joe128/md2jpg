@@ -1,4 +1,12 @@
 # md2jpg – Markdown to JPEG
+## Status
+### Latest Build
+[![Test, Release and Deploy](https://github.com/joe128/md2jpg/actions/workflows/ci.yml/badge.svg)](https://github.com/joe128/md2jpg/actions/workflows/ci.yml)
+
+### Latest Docker-Image
+[![Docker Image Version (tag)](https://img.shields.io/docker/v/joeu128/md2jpg/latest)](https://hub.docker.com/r/joeu128/md2jpg)
+
+## How it works
 
 Renders Markdown files as images in GitHub style: dark or light theme, syntax highlighting,
 tables, task lists, local images and **Mermaid** diagrams.
