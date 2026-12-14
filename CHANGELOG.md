@@ -1,3 +1,10 @@
+## [1.0.1](https://github.com/joe128/md2jpg/compare/1.0.0...1.0.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **ci:** write changelog config as .cjs ([1faa91c](https://github.com/joe128/md2jpg/commit/1faa91c5f53ebcc7cd996cc5f5fade7e4fee035e))
+
 ## 1.0.0 (2026-12-06)
 
 
