@@ -1,3 +1,9 @@
+## <small>1.0.2 (2026-12-15)</small>
+
+* Update README with build and Docker image status ([f1c507c](https://github.com/joe128/md2jpg/commit/f1c507c))
+
+
+
 ## [1.0.1](https://github.com/joe128/md2jpg/compare/1.0.0...1.0.1) (2026-12-14)
 
 
