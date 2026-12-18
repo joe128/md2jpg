@@ -1,6 +1,6 @@
 {
   "name": "md2jpg",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "private": true,
   "description": "Render Markdown files to JPEG images (dark/light theme, code highlighting, Mermaid)",
   "type": "module",
